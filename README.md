@@ -44,7 +44,7 @@ The garden is a 15×15 board. The snake starts in the center, length 3, facing r
 
 EKANS is a puzzle about reading a path. A timer on the apple would punish looking, and the later snakes need to be looked at. The queue is there when you already know the next square: the snake never has to pause. An empty queue is the thinking version of the same rule, and the clock pauses with you. The pressure is the row of pips, not a countdown.
 
-Speed is squares per second, from 2 to 14. Restart, mute, and the four snakes are buttons; `R`, `M`, `-`/`=`, and `1`–`4` do the same from the keyboard.
+Speed is squares per second, from 2 to 14. Restart, mute, and the seven snakes are buttons; `R`, `M`, `-`/`=`, and `1`–`7` do the same from the keyboard.
 
 Beating a snake unlocks the next one, and your shortest kill (fewest turns) is remembered in this browser.
 
@@ -115,17 +115,69 @@ It starts from Shortcut's search, then keeps a second opinion. A step is accepta
 
 The corner plug kills Warden as well: once the head is boxed, the outside apple has no path, and temper takes over.
 
+### The 3×3 ring
+
+This one kills all four of the snakes above, and none of the three below. Let the snake finish each apple.
+
+The ring is the 3×3 block on columns 9–11, rows 7–9. Its center is column 10, row 8.
+
+1. Column 9, row 7.
+2. Column 11, row 7.
+3. Column 11, row 9.
+4. Column 9, row 9.
+5. Column 9, row 8. The body is now length 8 and fills the ring. The center is the only empty cell inside it.
+6. Column 10, row 8. The head steps into the center and grows. Every neighbor is its own body. The tail did not leave, because this step was a bite.
+7. Any empty square, such as column 1, row 1.
+
+The old snakes take step 6. Tunnel Vision and Shortcut never ask. Short Leash only sees that the center is empty. Warden's rehearsal drops the tail anyway, so the ring looks open. The seventh apple has nowhere to go but into the body.
+
+Surveyor, Spool, and Horizon refuse step 6. The bite would leave a single square of room and no path to the tail. They mill until the ring uncoils, then eat the center from outside it, and live.
+
+### 5 · Surveyor
+
+**Escape:** 16 apples.
+
+A bite is legal only when the open ground reachable after it is at least as large as the body, with the tail left where a bite leaves it. It then chases its own tail for four steps in its head, and those steps have to stay open too. The walk *up to* the bite is not measured, only the meal and the four steps after.
+
+**Flaw.** Four steps of tail-chasing, shortest path first, knots in the top-right corner. The bite is safe if the snake simply turned out of the corner. The rehearsal does not. The apple is refused. After 64 steps without a meal it charges, the same temper as Warden, on a shorter fuse.
+
+**A reliable kill.** Plant column 15, row 1 as the first apple and do not plant another. It will not take it. It drifts down the garden. On step 65 it turns back into its own body. Length is still 3.
+
+The other three corners do not work. It mills, the charge finds a way in, and it eats them. The 3×3 ring does not work either: the coil opens before the fuse.
+
+### 6 · Spool
+
+**Escape:** 20 apples.
+
+Every step of the path has to keep a way back to the tail, and the bite is rehearsed with the tail kept in place. It then chases that tail for six steps, two more than Surveyor, and both the room and the tail have to survive the chase. It rechecks the whole path every step.
+
+**Flaw.** Six steps is enough to knot the same corner. The rehearsal is longer, so the fuse is longer: 128 steps of refusal, then it charges.
+
+**A reliable kill.** The same first apple as Surveyor, column 15, row 1. It refuses, drifts, and bites itself on step 129. Surveyor's fuse would have already fired. The 3×3 ring opens long before this one.
+
+### 7 · Horizon
+
+**Escape:** 24 apples.
+
+Spool's path, plus a room check on every step of it, plus eight steps of tail-chasing after the bite. Both the open ground and the tail have to last the whole rehearsal. It is the same knot as the other two, seen with the longest look, and it waits the longest before the charge: 192 steps.
+
+**Flaw.** The look is still finite, and the corner still knots it. Eight steps do not find the way out of that corner. After 192 steps of refusal it charges.
+
+**A reliable kill.** Column 15, row 1, first apple, nothing else. It bites itself on step 193. Spool's fuse is step 129, so this is the wait that outlasts both of the others. The 3×3 ring still opens in a handful of steps and does not kill it.
+
+Turn the speed up. At 6 squares a second, Horizon's charge is about half a minute of milling. The snake is not stuck: it is refusing. The apple stays in the corner the whole time.
+
 ## Adding a snake
 
 Append an object to `levels` in `js/ai.js`:
 
 ```js
 {
-  id: 5,
+  id: 8,
   name: 'New Snake',
   epithet: 'Short label',
   tell: 'Two sentences the player can read beside the board.',
-  escapeApples: 16,
+  escapeApples: 26,
   decide: function (view) { return 'E'; }
 }
 ```
