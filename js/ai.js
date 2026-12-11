@@ -27,6 +27,19 @@
   /* An apple this close (Manhattan) makes Warden take one blind step. */
   var HUNGER_RANGE = 4;
 
+  /* Steps a careful snake will refuse the top-right corner before it charges.
+     The 3×3 coil opens in a handful of steps, well under the shortest fuse,
+     so that trap does not trip the charge. */
+  var SURVEYOR_FUSE = 64;
+  var SPOOL_FUSE = 128;
+  var HORIZON_FUSE = 192;
+
+  /* Tail-chasing steps rehearsed after a bite. Four already knots the
+     top-right corner; six and eight are the same knot, seen sooner. */
+  var SURVEYOR_LOOK = 4;
+  var SPOOL_LOOK = 6;
+  var HORIZON_LOOK = 8;
+
   function add(p, dir) {
     var d = DELTA[dir];
     return { x: p.x + d[0], y: p.y + d[1] };
@@ -268,6 +281,296 @@
     return lunge(view);
   }
 
+  /* A copy of the view after stepping `dir`, or null when that step leaves
+     the board or hits the body. Eating keeps the tail. Anything else slides
+     it off. The original view is not modified. */
+  function virtualStep(view, dir) {
+    var next = add(view.head, dir);
+    if (!inBounds(next, view.cols, view.rows)) return null;
+    var eating = !!(view.apple && same(next, view.apple));
+    if (realHit(next, view.body, eating)) return null;
+    var kept = eating ? view.body : view.body.slice(0, -1);
+    var body = [{ x: next.x, y: next.y }];
+    for (var i = 0; i < kept.length; i++) body.push({ x: kept[i].x, y: kept[i].y });
+    return {
+      head: body[0],
+      body: body,
+      apple: eating || !view.apple ? null : { x: view.apple.x, y: view.apple.y },
+      direction: dir,
+      cols: view.cols,
+      rows: view.rows,
+      applesEaten: view.applesEaten + (eating ? 1 : 0),
+      stepsSinceApple: eating ? 0 : view.stepsSinceApple + 1,
+      eating: eating
+    };
+  }
+
+  /* Cells the head can reach, including its own square. Every other segment
+     is a wall, so a bite that seals the last gap counts as one square. */
+  function floodArea(start, blocked, cols, rows) {
+    var seen = new Set([key(start)]);
+    var q = [start];
+    var qi = 0;
+    while (qi < q.length) {
+      var cur = q[qi++];
+      for (var i = 0; i < ORDER.length; i++) {
+        var n = add(cur, ORDER[i]);
+        if (!inBounds(n, cols, rows)) continue;
+        var k = key(n);
+        if (seen.has(k) || blocked.has(k)) continue;
+        seen.add(k);
+        q.push(n);
+      }
+    }
+    return seen.size;
+  }
+
+  function spaceOkState(v) {
+    var blocked = new Set();
+    for (var i = 1; i < v.body.length; i++) blocked.add(key(v.body[i]));
+    return floodArea(v.head, blocked, v.cols, v.rows) >= v.body.length;
+  }
+
+  function tailOkState(v) {
+    var tail = v.body[v.body.length - 1];
+    var blocked = new Set();
+    for (var i = 0; i < v.body.length - 1; i++) blocked.add(key(v.body[i]));
+    return canReach(v.head, tail, blocked, v.cols, v.rows);
+  }
+
+  function spaceOkMove(view, dir) {
+    var stepped = virtualStep(view, dir);
+    return !!stepped && spaceOkState(stepped);
+  }
+
+  function tailOkMove(view, dir) {
+    var stepped = virtualStep(view, dir);
+    return !!stepped && tailOkState(stepped);
+  }
+
+  /* Directions from the head to `view.apple`, or null. Same obstacles as
+     bfsDir: `blocked` walls, the apple itself is enterable, and the first
+     step will not be `forbiddenFirst`. */
+  function bfsPath(view, blocked, forbiddenFirst) {
+    if (!view.apple) return null;
+    var startKey = key(view.head);
+    var goalKey = key(view.apple);
+    if (startKey === goalKey) return null;
+    var prev = new Map();
+    prev.set(startKey, null);
+    var q = [view.head];
+    var qi = 0;
+    while (qi < q.length) {
+      var cur = q[qi++];
+      var ck = key(cur);
+      if (ck === goalKey) break;
+      for (var i = 0; i < ORDER.length; i++) {
+        var d = ORDER[i];
+        if (ck === startKey && d === forbiddenFirst) continue;
+        var n = add(cur, d);
+        if (!inBounds(n, view.cols, view.rows)) continue;
+        var nk = key(n);
+        if (prev.has(nk)) continue;
+        if (nk !== goalKey && blocked.has(nk)) continue;
+        prev.set(nk, { at: ck, dir: d });
+        q.push(n);
+      }
+    }
+    if (!prev.has(goalKey)) return null;
+    var dirs = [];
+    var cursor = goalKey;
+    while (prev.get(cursor)) {
+      var hop = prev.get(cursor);
+      dirs.push(hop.dir);
+      cursor = hop.at;
+    }
+    dirs.reverse();
+    return dirs;
+  }
+
+  /* Walk `dirs` with a sliding, growing body. Null if any step collides or
+     the walk never eats the apple. */
+  function simulateEat(view, dirs) {
+    var v = view;
+    for (var i = 0; i < dirs.length; i++) {
+      var stepped = virtualStep(v, dirs[i]);
+      if (!stepped) return null;
+      v = stepped;
+      if (stepped.eating) return v;
+    }
+    return null;
+  }
+
+  /* Shortest path, then a few detours when the first step is rejected.
+     `stepOk(view, dir)` judges the immediate step. `pathOk(view, dirs)`
+     judges the whole route and may ignore it. */
+  function routed(view, stepOk, pathOk) {
+    var blocked = new Set();
+    for (var i = 0; i < view.body.length - 1; i++) blocked.add(key(view.body[i]));
+    var forbidden = OPPOSITE[view.direction];
+    var tried = new Set();
+    for (var attempt = 0; attempt < 5; attempt++) {
+      var dirs = bfsPath(view, blocked, forbidden);
+      if (!dirs || !dirs.length) return null;
+      var first = dirs[0];
+      var nk = key(add(view.head, first));
+      if (tried.has(nk)) return null;
+      tried.add(nk);
+      if (stepOk(view, first) && pathOk(view, dirs)) return first;
+      blocked.add(nk);
+    }
+    return null;
+  }
+
+  /* Body neighbors of a cell, ignoring the tail when this step will not
+     eat — that square is about to empty, so it is not a wall to hide against. */
+  function crowd(view, cell, eating) {
+    var n = 0;
+    for (var i = 0; i < view.body.length; i++) {
+      if (!eating && i === view.body.length - 1) continue;
+      var b = view.body[i];
+      if (Math.abs(b.x - cell.x) + Math.abs(b.y - cell.y) === 1) n++;
+    }
+    return n;
+  }
+
+  /* A legal step that still satisfies `stepOk`. Hug an apple you are refusing
+     and the body just orbits it, which is how the 3×3 coil stays shut. Step
+     into the emptier square, and away from the apple, so the coil unspools.
+     Straight, then left, breaks whatever tie remains. */
+  function stall(view, stepOk) {
+    var rev = OPPOSITE[view.direction];
+    var left = LEFT[view.direction];
+    var dirs = [];
+    for (var i = 0; i < ORDER.length; i++) {
+      var d = ORDER[i];
+      if (d === rev) continue;
+      if (stepOk(view, d)) dirs.push(d);
+    }
+    if (!dirs.length) return null;
+    dirs.sort(function (a, b) {
+      var ca = add(view.head, a);
+      var cb = add(view.head, b);
+      var ea = same(ca, view.apple);
+      var eb = same(cb, view.apple);
+      var ga = crowd(view, ca, ea);
+      var gb = crowd(view, cb, eb);
+      if (ga !== gb) return ga - gb;
+      var da = manhattan(ca, view.apple);
+      var db = manhattan(cb, view.apple);
+      if (da !== db) return db - da;
+      var sa = a === view.direction ? 0 : 1;
+      var sb = b === view.direction ? 0 : 1;
+      if (sa !== sb) return sa - sb;
+      var la = a === left ? 0 : 1;
+      var lb = b === left ? 0 : 1;
+      if (la !== lb) return la - lb;
+      return 0;
+    });
+    return dirs[0];
+  }
+
+  /* Chase when the route passes, otherwise mill. After `fuse` steps without
+     a bite, charge — the apple has stayed unsafe longer than this snake waits.
+     A box with no legal mill is a charge too, and that one does not wait. */
+  function careful(view, stepOk, pathOk, fuse) {
+    var dir = routed(view, stepOk, pathOk);
+    if (dir) return dir;
+    if (view.stepsSinceApple >= fuse) return lunge(view);
+    var park = stall(view, stepOk);
+    if (park) return park;
+    return lunge(view);
+  }
+
+  function bodyBlocked(view) {
+    var blocked = new Set();
+    for (var i = 0; i < view.body.length - 1; i++) blocked.add(key(view.body[i]));
+    return blocked;
+  }
+
+  /* A step is legal when it stays on the board and out of the body. */
+  function legalMove(view, dir) {
+    return !!virtualStep(view, dir);
+  }
+
+  /* Level 5 — Surveyor.
+     The bite must leave a reachable free area at least as large as the body,
+     tail kept in place, and four steps of tail-chasing after that bite have
+     to stay open. The walk up to the bite is not measured, so a corridor can
+     still be entered. The four-step chase knots itself in a corner and the
+     bite is refused; after SURVEYOR_FUSE steps of refusal it charges. */
+  function surveyorStepOk(view, dir) {
+    var n = add(view.head, dir);
+    if (!(view.apple && same(n, view.apple))) return legalMove(view, dir);
+    return spaceOkMove(view, dir);
+  }
+
+  function surveyor(view) {
+    return careful(view, surveyorStepOk, function (v, dirs) {
+      var end = simulateEat(v, dirs);
+      if (!end || !spaceOkState(end)) return false;
+      return rehearseTail(end, SURVEYOR_LOOK);
+    }, SURVEYOR_FUSE);
+  }
+
+  /* Level 6 — Spool.
+     Every step keeps a real path to the tail, and the bite keeps the tail
+     where it is. It then rehearses six steps of tail-chasing, longer than
+     Surveyor, so the same corner still knots it — just after a longer wait.
+     It rechecks the whole path every step and charges at SPOOL_FUSE. */
+  function spool(view) {
+    return careful(view, tailOkMove, function (v, dirs) {
+      var end = simulateEat(v, dirs);
+      if (!end || !tailOkState(end)) return false;
+      return rehearseTail(end, SPOOL_LOOK);
+    }, SPOOL_FUSE);
+  }
+
+  /* Follow the tail for `look` steps. Each of those steps has to keep both
+     the room and a path back to the tail. */
+  function rehearseTail(v, look) {
+    var cur = v;
+    for (var s = 0; s < look; s++) {
+      if (!spaceOkState(cur) || !tailOkState(cur)) return false;
+      var tail = cur.body[cur.body.length - 1];
+      var dir = bfsDir({
+        head: cur.head,
+        apple: { x: tail.x, y: tail.y },
+        cols: cur.cols,
+        rows: cur.rows
+      }, bodyBlocked(cur), OPPOSITE[cur.direction]);
+      if (!dir) return false;
+      var stepped = virtualStep(cur, dir);
+      if (!stepped) return false;
+      cur = stepped;
+    }
+    return spaceOkState(cur) && tailOkState(cur);
+  }
+
+  /* Level 7 — Horizon.
+     Spool's rehearsal, plus the room check on every step of the path, plus
+     HORIZON_LOOK steps of tail-chasing after the bite. Both have to hold the
+     whole way. The look is finite, so a bite that survives those steps and
+     fails on the next one is still accepted. It also waits the longest
+     before the charge. */
+  function horizonPathOk(view, dirs) {
+    var v = view;
+    for (var i = 0; i < dirs.length; i++) {
+      if (!spaceOkMove(v, dirs[i]) || !tailOkMove(v, dirs[i])) return false;
+      var stepped = virtualStep(v, dirs[i]);
+      if (!stepped) return false;
+      v = stepped;
+      if (stepped.eating) return rehearseTail(v, HORIZON_LOOK);
+    }
+    return false;
+  }
+
+  function horizon(view) {
+    return careful(view, function (v, d) {
+      return spaceOkMove(v, d) && tailOkMove(v, d);
+    }, horizonPathOk, HORIZON_FUSE);
+  }
+
   var levels = [
     {
       id: 1,
@@ -300,12 +603,42 @@
       tell: 'It keeps a path back to its tail, though it forgets the tail stays put on a bite. Inside 4 tiles its first step is blind. A cut-off apple makes it charge.',
       escapeApples: 14,
       decide: warden
+    },
+    {
+      id: 5,
+      name: 'Surveyor',
+      epithet: 'Flood fill',
+      tell: 'A bite must leave open ground at least as big as its body, and four steps of tail-chasing after the meal have to stay open. That chase knots in the top-right corner. After 64 steps of refusal it charges.',
+      escapeApples: 16,
+      decide: surveyor
+    },
+    {
+      id: 6,
+      name: 'Spool',
+      epithet: 'Eaten tail',
+      tell: 'The tail has to stay reachable along the path, including after a bite that leaves it put, and it rehearses six steps past the meal. The top-right corner knots that rehearsal. After 128 steps it charges.',
+      escapeApples: 20,
+      decide: spool
+    },
+    {
+      id: 7,
+      name: 'Horizon',
+      epithet: 'Lookahead',
+      tell: 'It rehearses every step to the apple and eight steps of tail-chasing after the bite. The room and the tail both have to last. The top-right corner still knots the look, and after 192 steps it charges.',
+      escapeApples: 24,
+      decide: horizon
     }
   ];
 
   var api = {
     levels: levels,
     HUNGER_RANGE: HUNGER_RANGE,
+    SURVEYOR_FUSE: SURVEYOR_FUSE,
+    SPOOL_FUSE: SPOOL_FUSE,
+    HORIZON_FUSE: HORIZON_FUSE,
+    SURVEYOR_LOOK: SURVEYOR_LOOK,
+    SPOOL_LOOK: SPOOL_LOOK,
+    HORIZON_LOOK: HORIZON_LOOK,
     geom: {
       DELTA: DELTA,
       OPPOSITE: OPPOSITE,

@@ -1,9 +1,12 @@
 /* Headless checks: physics, a survival crawl, scripted kills, and a search
-   that each snake can actually be killed before it escapes. */
+   that each snake can actually be killed before it escapes. The 3×3 ring
+   kills the original four and not the careful three. The top-right corner
+   kills those three, on a longer fuse each time. */
 'use strict';
 
 var assert = require('assert');
 var engine = require('../js/engine.js');
+var ai = require('../js/ai.js');
 var geom = engine.geom;
 
 function replay(levelIndex, policy, cap) {
@@ -207,6 +210,58 @@ function testCornerCoil() {
   });
 }
 
+/* Corners of a 3×3, the side cell that closes the ring, the center, then
+   anywhere. Length 8 fills the ring. The center bite seals the old snakes;
+   the next apple is the one they die on. The careful snakes refuse that
+   bite, uncoil, and survive to be fed out along the rim. */
+function squareTrap(state) {
+  var script = [
+    { x: 8, y: 6 },
+    { x: 10, y: 6 },
+    { x: 10, y: 8 },
+    { x: 8, y: 8 },
+    { x: 8, y: 7 },
+    { x: 9, y: 7 },
+    { x: 0, y: 0 }
+  ];
+  if (state.applesEaten < script.length) {
+    var cell = script[state.applesEaten];
+    var blocked = occ(state, cell.x, cell.y) || (state.apple && state.apple.x === cell.x && state.apple.y === cell.y);
+    if (!blocked) return cell;
+  }
+  return rimCrawl(state);
+}
+
+function testSquareTrap() {
+  engine.levels.forEach(function (level, index) {
+    var result = replay(index, squareTrap, 8000);
+    if (index < 4) {
+      assert.equal(result.state.status, 'won', level.name + ' should die to the 3x3 ring\n' + draw(result.state));
+      assert.equal(result.state.cause, 'body');
+      assert.ok(result.state.applesEaten < level.escapeApples);
+    } else {
+      assert.equal(result.state.status, 'lost', level.name + ' should survive the 3x3 ring\n' + draw(result.state));
+      assert.equal(result.state.cause, 'escape');
+      assert.equal(result.state.applesEaten, level.escapeApples);
+    }
+  });
+}
+
+/* First apple in the top-right corner. The rehearsal knots, so the bite is
+   refused, and the charge at the end of the fuse bites the snake's own body. */
+function testCornerPatience() {
+  var fuses = [ai.SURVEYOR_FUSE, ai.SPOOL_FUSE, ai.HORIZON_FUSE];
+  [4, 5, 6].forEach(function (index, n) {
+    var result = replay(index, function () { return { x: 14, y: 0 }; }, 500);
+    var level = engine.levels[index];
+    assert.equal(result.state.status, 'won', level.name + ' should die to the corner\n' + draw(result.state));
+    assert.equal(result.state.cause, 'body');
+    assert.equal(result.state.applesEaten, 0);
+    assert.equal(result.state.turns, fuses[n] + 1, level.name + ' fuse');
+    assert.ok(result.state.applesEaten < level.escapeApples);
+  });
+}
+
 testPhysics();
 testLevelsContract();
 testSurvival();
@@ -214,4 +269,6 @@ testEdgeBait();
 testFuzz();
 console.log('core ok');
 testCornerCoil();
+testSquareTrap();
+testCornerPatience();
 console.log('all ok');
